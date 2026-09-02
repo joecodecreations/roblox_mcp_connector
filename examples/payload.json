@@ -1,0 +1,9 @@
+{
+  "stop_on_error": true,
+  "steps": [
+    { "op": "studios" },
+    { "op": "state" },
+    { "op": "tree", "path": "Workspace", "max_depth": 2 },
+    { "op": "luau", "file": "examples/hello.luau", "timeout": 60 }
+  ]
+}

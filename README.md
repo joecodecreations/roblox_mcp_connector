@@ -1,0 +1,187 @@
+# Roblox MCP Connector
+
+A local bridge that keeps Roblox Studio's MCP server running and exposes a simple HTTP + CLI API so agents (Grok, Claude, Cursor, etc.) can inspect and edit the **open Studio place**.
+
+Roblox Studio speaks MCP over a websocket on `localhost:13469`. Many chat sessions cannot keep that process alive or cannot see the native `Roblox_Studio` tools. This connector:
+
+1. Starts `StudioMCP.exe` (or `%LOCALAPPDATA%\Roblox\mcp.bat`)
+2. Completes the MCP handshake and lists Studio tools
+3. Serves `http://127.0.0.1:18765` so you can run JSON instruction payloads
+
+No extra Python packages. Standard library only.
+
+## Requirements
+
+- Windows (Studio MCP is a Windows Studio feature)
+- [Roblox Studio](https://create.roblox.com/docs/studio) installed
+- Python 3.10+ on `PATH`
+- Studio **MCP enabled** and a place open
+
+## Install
+
+```bat
+git clone git@github.com:joecodecreations/roblox_mcp_connector.git
+cd roblox_mcp_connector
+```
+
+Or copy this folder anywhere. There is nothing to `pip install`.
+
+## Enable Studio as an MCP server
+
+1. Open Roblox Studio and load a place.
+2. Assistant → ⋯ → **Manage MCP Servers** → enable **Studio as MCP server**.
+3. Leave that place open. Studio reconnects to `ws://127.0.0.1:13469/studio`.
+
+If the bridge is not running, Studio keeps retrying and `studios` stays empty.
+
+## Start the bridge
+
+```bat
+python bridge.py serve
+```
+
+Wait until the log shows:
+
+```
+HTTP listening on http://127.0.0.1:18765
+```
+
+Leave this process running. In another terminal:
+
+```bat
+python bridge.py status
+python bridge.py studios
+python bridge.py tools
+```
+
+`studios` must be a non-empty list. If it is `[]`:
+
+- MCP is not enabled in Studio
+- no place is open
+- another `serve` already owns port 13469 (do not start a second one)
+
+Windows shortcut: `rbx.cmd` is a thin wrapper (`rbx status`, `rbx serve`, …).
+
+## Run instructions
+
+Write JSON, then:
+
+```bat
+python bridge.py run examples\payload.json
+```
+
+A `.luau` / `.lua` path is wrapped as a single Luau step:
+
+```bat
+python bridge.py run examples\hello.luau
+```
+
+Do not paste JSON onto a PowerShell command line. Put it in a file.
+
+### Payload shape
+
+```json
+{
+  "stop_on_error": true,
+  "steps": [
+    { "op": "tree", "path": "Workspace", "max_depth": 3 },
+    { "op": "luau", "file": "examples/hello.luau", "timeout": 180 },
+    { "op": "luau", "code": "return workspace.Baseplate.Name" },
+    { "op": "inspect", "path": "Workspace.Baseplate" },
+    { "op": "edit", "file_path": "game.ReplicatedStorage.GameConfig", "className": "ModuleScript", "source_file": "scenes/GameConfig.luau" },
+    { "op": "screenshot", "capture_id": "after", "camera_position": [0, 80, 120], "look_at_position": [0, 0, 0] }
+  ]
+}
+```
+
+`datamodel_type` defaults to `Edit`. `studio_id` is filled in automatically when exactly one Studio is connected.
+
+### Step `op` aliases
+
+| op | Studio tool |
+|----|-------------|
+| `luau` | `execute_luau` |
+| `tree` | `search_game_tree` |
+| `inspect` | `inspect_instance` |
+| `screenshot` | `screen_capture` (`capture_id` defaults to `shot`) |
+| `state` | `get_studio_state` |
+| `studios` | `list_roblox_studios` |
+| `script` | `script_read` (`path` → `target_file`) |
+| `edit` | `multi_edit` |
+| `play` | `start_stop_play` |
+| `output` | `get_console_output` |
+| `call` | raw tool; requires `name` / `tool` |
+
+Any extra fields on the step (`code`, `file`, `path`, `timeout`, …) are copied into the tool arguments.
+
+## HTTP API
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/status` `/health` `/` | Ready flag, tool names, pid |
+| GET | `/tools` | Full MCP tool list |
+| GET | `/studios` | Connected Studio places |
+| POST | `/run` `/do` | `{ "steps": [ ... ], "stop_on_error": true }` |
+| POST | `/call` | One step object, same shape as a payload step |
+
+Example:
+
+```bat
+curl http://127.0.0.1:18765/status
+curl -X POST http://127.0.0.1:18765/run -H "Content-Type: application/json" --data-binary "@examples/payload.json"
+```
+
+## Native MCP (optional)
+
+Studio also ships `%LOCALAPPDATA%\Roblox\mcp.bat`. You can point an MCP client at it directly. Example configs:
+
+- [`examples/mcp.json`](examples/mcp.json) — generic MCP client
+- [`examples/grok.config.toml`](examples/grok.config.toml) — Grok `~/.grok/config.toml` snippet
+
+That path is optional. If the client cannot see `Roblox_Studio` tools, use this bridge instead: `python bridge.py serve` plus `python bridge.py run payload.json`.
+
+## Grok skill
+
+[`skill/SKILL.md`](skill/SKILL.md) is the Grok skill that tells a new session how to drive the bridge. Copy it to `~/.grok/skills/roblox-studio/SKILL.md` (and keep a short pointer in `~/.grok/rules/`).
+
+## Ports
+
+| Port | What |
+|------|------|
+| `13469` | Studio MCP websocket (`StudioMCP.exe`) |
+| `18765` | This connector's HTTP API |
+
+## Layout
+
+```
+bridge.py              # serve / status / studios / tools / call / run
+rbx.cmd                # Windows wrapper
+examples/payload.json  # sample multi-step payload
+examples/hello.luau    # sample Luau executed in the open place
+examples/mcp.json      # native MCP client config
+examples/grok.config.toml
+skill/SKILL.md         # Grok skill
+```
+
+Put your own scene scripts in a `scenes/` folder next to `bridge.py` and reference them with `"file": "scenes/whatever.luau"`.
+
+## Troubleshooting
+
+**`bridge is not running`**  
+Start it: `python bridge.py serve`. Confirm `/status` returns `"ok": true`.
+
+**`studios` is `[]`**  
+Enable Studio as MCP server, open a place, wait a few seconds. Do not run two `serve` processes.
+
+**`StudioMCP.exe / mcp.bat not found`**  
+Install / update Roblox Studio. The connector scans `%LOCALAPPDATA%\Roblox\Versions\*\StudioMCP.exe`, then the Studio registry `ContentFolder`, then `mcp.bat`.
+
+**Port already in use**  
+Something else is bound to 13469 or 18765. Stop the other `serve` (or the leftover `StudioMCP.exe`) and retry.
+
+**Logs**  
+`bridge.log` and `studiomcp.stderr.log` are written next to `bridge.py` and are gitignored.
+
+## License
+
+Use and modify as you like for your own Studio projects.
