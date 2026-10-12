@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Persistent Roblox Studio MCP bridge.
 
-Keeps StudioMCP.exe running so Studio can attach to ws://127.0.0.1:13469,
+Keeps StudioMCP running so Studio can attach to ws://127.0.0.1:13469,
 and exposes a local HTTP API that agents (or you) can call.
 
-  python bridge.py serve
-  python bridge.py status
-  python bridge.py studios
-  python bridge.py call list_roblox_studios
-  python bridge.py call execute_luau "{\"code\":\"return game.Name\",\"datamodel_type\":\"Edit\"}"
+Windows: StudioMCP.exe / %LOCALAPPDATA%\\Roblox\\mcp.bat
+macOS:   /Applications/RobloxStudio.app/Contents/MacOS/StudioMCP
+
+  python3 bridge.py serve
+  python3 bridge.py status
+  python3 bridge.py studios
+  python3 bridge.py call list_roblox_studios
+  python3 bridge.py call execute_luau "{\"code\":\"return game.Name\",\"datamodel_type\":\"Edit\"}"
 """
 
 from __future__ import annotations
@@ -33,8 +36,10 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 LOG_PATH = os.path.join(ROOT, "bridge.log")
 ERR_PATH = os.path.join(ROOT, "studiomcp.stderr.log")
 PID_PATH = os.path.join(ROOT, "bridge.pid")
-LOCALAPPDATA = os.environ.get("LOCALAPPDATA", os.path.expanduser(r"~\AppData\Local"))
-MCP_BAT = os.path.join(LOCALAPPDATA, "Roblox", "mcp.bat")
+MAC_STUDIO_MCP = "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP"
+MAC_STUDIO_MCP_USER = os.path.expanduser(
+    "~/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP"
+)
 
 
 def log(msg: str) -> None:
@@ -62,24 +67,52 @@ def _registry_studio_mcp() -> str | None:
 
 
 def find_studio_mcp() -> str:
-    versions = os.path.join(LOCALAPPDATA, "Roblox", "Versions")
-    found: list[str] = []
-    if os.path.isdir(versions):
-        for name in os.listdir(versions):
-            candidate = os.path.join(versions, name, "StudioMCP.exe")
-            if os.path.isfile(candidate):
-                found.append(candidate)
-        if found:
+    override = os.environ.get("ROBLOX_STUDIO_MCP") or os.environ.get("STUDIO_MCP")
+    if override:
+        path = os.path.expanduser(override)
+        if os.path.isfile(path):
+            return path
+        raise FileNotFoundError(f"ROBLOX_STUDIO_MCP is set but not a file: {path}")
+
+    candidates: list[str] = []
+    if sys.platform == "darwin":
+        candidates.extend([MAC_STUDIO_MCP, MAC_STUDIO_MCP_USER])
+    elif sys.platform == "win32":
+        localappdata = os.environ.get("LOCALAPPDATA") or os.path.expandvars(
+            r"%USERPROFILE%\AppData\Local"
+        )
+        versions = os.path.join(localappdata, "Roblox", "Versions")
+        if os.path.isdir(versions):
+            found = [
+                os.path.join(versions, name, "StudioMCP.exe")
+                for name in os.listdir(versions)
+                if os.path.isfile(os.path.join(versions, name, "StudioMCP.exe"))
+            ]
             found.sort(key=lambda path: os.path.getmtime(path), reverse=True)
-            return found[0]
-    via_reg = _registry_studio_mcp()
-    if via_reg:
-        return via_reg
-    if os.path.isfile(MCP_BAT):
-        return MCP_BAT
+            candidates.extend(found)
+        via_reg = _registry_studio_mcp()
+        if via_reg:
+            candidates.append(via_reg)
+        candidates.append(os.path.join(localappdata, "Roblox", "mcp.bat"))
+    else:
+        candidates.extend([MAC_STUDIO_MCP, "/opt/RobloxStudio/StudioMCP"])
+
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
     raise FileNotFoundError(
-        "StudioMCP.exe / mcp.bat not found. Install Roblox Studio, then retry."
+        "StudioMCP not found. Install Roblox Studio, then retry. "
+        "macOS: /Applications/RobloxStudio.app/Contents/MacOS/StudioMCP  "
+        "Windows: %LOCALAPPDATA%\\Roblox\\mcp.bat or Versions\\*\\StudioMCP.exe  "
+        "Override with ROBLOX_STUDIO_MCP=/path/to/StudioMCP"
     )
+
+
+def mcp_argv(exe: str) -> list[str]:
+    lower = exe.replace("\\", "/").lower()
+    if lower.endswith(".bat") or lower.endswith(".cmd"):
+        return ["cmd.exe", "/c", exe, "-v"]
+    return [exe, "-v"]
 
 
 class McpSession:
@@ -94,11 +127,13 @@ class McpSession:
         self.dead = threading.Event()
         self.last_error = ""
         self.stderr_f = None
+        self.mcp_exe = ""
 
     def start(self) -> None:
         exe = find_studio_mcp()
-        cmd = [exe, "-v"] if exe.lower().endswith(".exe") else ["cmd.exe", "/c", exe, "-v"]
-        log(f"starting MCP: {cmd}")
+        self.mcp_exe = exe
+        cmd = mcp_argv(exe)
+        log(f"starting MCP ({sys.platform}): {cmd}")
         self.stderr_f = open(ERR_PATH, "w", encoding="utf-8")
         self.proc = subprocess.Popen(
             cmd,
@@ -292,6 +327,55 @@ def fill_studio_id(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     return arguments
 
 
+_SERVICE_NAMES = {
+    "ServerScriptService",
+    "ReplicatedStorage",
+    "StarterPlayer",
+    "Workspace",
+    "ServerStorage",
+    "StarterGui",
+    "Lighting",
+    "Players",
+    "StarterPack",
+    "SoundService",
+    "TextChatService",
+    "VoiceChatService",
+}
+
+
+def _luau_long_string(text: str) -> str:
+    n = 0
+    while True:
+        eq = "=" * n
+        if f"]{eq}]" not in text:
+            return f"[{eq}[{text}]{eq}]"
+        n += 1
+
+
+def _luau_set_source(file_path: str, contents: str) -> str:
+    parts = [p for p in str(file_path).split(".") if p]
+    if parts and parts[0] == "game":
+        parts = parts[1:]
+    if not parts:
+        raise ValueError("edit source_file needs file_path")
+    lines: list[str] = []
+    if parts[0] in _SERVICE_NAMES:
+        lines.append(f'local inst = game:GetService("{parts[0]}")')
+        parts = parts[1:]
+    else:
+        lines.append(f'local inst = game:FindFirstChild("{parts[0]}")')
+        parts = parts[1:]
+    for p in parts:
+        lines.append(f'inst = inst and inst:FindFirstChild("{p}")')
+    body = _luau_long_string(contents)
+    lines.append('if not (inst and inst:IsA("LuaSourceContainer")) then')
+    lines.append('\treturn { ok = false, err = "missing script" }')
+    lines.append("end")
+    lines.append(f"inst.Source = {body}")
+    lines.append("return { ok = true, name = inst:GetFullName(), n = #inst.Source }")
+    return "\n".join(lines)
+
+
 def normalize_step(step: dict[str, Any]) -> tuple[str, dict[str, Any], float]:
     if not isinstance(step, dict):
         raise ValueError("each step must be an object")
@@ -326,6 +410,7 @@ def normalize_step(step: dict[str, Any]) -> tuple[str, dict[str, Any], float]:
             "capture_id",
             "camera_position",
             "look_at_position",
+            "is_start",
         ):
             if key in step and key not in arguments:
                 arguments[key] = step[key]
@@ -345,7 +430,17 @@ def normalize_step(step: dict[str, Any]) -> tuple[str, dict[str, Any], float]:
         if src and not arguments.get("edits"):
             path = src if os.path.isabs(src) else os.path.join(ROOT, src)
             with open(path, encoding="utf-8") as fh:
-                arguments["edits"] = [{"old_string": "", "new_string": fh.read()}]
+                contents = fh.read()
+            # Studio multi_edit with empty old_string APPENDS. Replace Source instead.
+            dest = arguments.get("file_path") or arguments.get("target_file") or ""
+            if dest:
+                name = "execute_luau"
+                arguments = {
+                    "datamodel_type": arguments.get("datamodel_type") or "Edit",
+                    "code": _luau_set_source(dest, contents),
+                }
+            else:
+                arguments["edits"] = [{"old_string": "", "new_string": contents}]
 
     if not name:
         raise ValueError("step needs name/tool or op")
@@ -412,6 +507,8 @@ class Handler(BaseHTTPRequestHandler):
                     "dead": SESSION.dead.is_set(),
                     "error": SESSION.last_error,
                     "pid": SESSION.proc.pid if SESSION.proc else None,
+                    "platform": sys.platform,
+                    "mcp_exe": SESSION.mcp_exe or None,
                     "tool_count": len(SESSION.tools),
                     "tools": [t.get("name") for t in SESSION.tools],
                     "http": f"http://{HTTP_HOST}:{HTTP_PORT}",
@@ -506,7 +603,7 @@ def http_json(method: str, path: str, payload: dict[str, Any] | None = None, tim
             raise RuntimeError(f"HTTP {e.code}: {body}") from e
     except urllib.error.URLError as e:
         raise RuntimeError(
-            f"bridge is not running ({e}). Start it with: python {os.path.join(ROOT, 'bridge.py')} serve"
+            f"bridge is not running ({e}). Start it with: python3 {os.path.join(ROOT, 'bridge.py')} serve"
         ) from e
 
 

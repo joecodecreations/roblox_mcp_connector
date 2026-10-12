@@ -15,7 +15,9 @@ Control the **open Roblox Studio place** through a local bridge. This Grok sessi
 
 **When you change the bridge, payload schema, ops, ports, or paths, update THIS skill in the same turn.**
 
-Install the connector from https://github.com/joecodecreations/roblox_mcp_connector and set `BRIDGE` to that folder (default below assumes a clone next to the user profile).
+Install the connector from https://github.com/joecodecreations/roblox_mcp_connector. Default `BRIDGE` on this machine:
+
+`~/projects/roblox_mcp_connector`
 
 ## Paths
 
@@ -24,28 +26,34 @@ Install the connector from https://github.com/joecodecreations/roblox_mcp_connec
 | Bridge | `<BRIDGE>/bridge.py` |
 | HTTP API | `http://127.0.0.1:18765` |
 | Studio websocket | `ws://127.0.0.1:13469` |
-| Official launcher | `%LOCALAPPDATA%\Roblox\mcp.bat` |
+| Official launcher (macOS) | `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP` |
+| Official launcher (Windows) | `%LOCALAPPDATA%\Roblox\mcp.bat` |
 | Grok MCP config | `~/.grok/config.toml` `[mcp_servers.Roblox_Studio]` |
-| Compat MCP config | `~/.mcp.json` |
+| Compat MCP config | `~/.mcp.json` / `<BRIDGE>/examples/mcp.macos.json` / `mcp.windows.json` |
 | Payloads | `<BRIDGE>/payload.json` or any JSON file |
 | Scene Luau | `<BRIDGE>/scenes/` |
 | Logs | `<BRIDGE>/bridge.log` |
 | StudioMCP stderr | `<BRIDGE>/studiomcp.stderr.log` |
+| Wrappers | `<BRIDGE>/rbx.sh` (macOS) · `<BRIDGE>/rbx.cmd` (Windows) |
+
+CLI is `python3 <BRIDGE>/bridge.py …` (Windows may use `python` or `rbx.cmd`). Override the StudioMCP binary with `ROBLOX_STUDIO_MCP`.
 
 ## How it works
 
-1. `bridge.py serve` keeps `StudioMCP.exe` on port **13469**.
-2. Studio (MCP enabled, place open) connects and publishes ~28 tools.
+1. `bridge.py serve` keeps `StudioMCP` on port **13469**.
+2. Studio (MCP enabled, place open) connects and publishes tools.
 3. This chat sends a **JSON instruction payload** to port **18765**. The server maps steps to Studio tools. Do not write a new Python file per change.
 
 If the bridge is down, Studio retries `localhost:13469/studio` and `studios` is empty.
 
+Do not run native `Roblox_Studio` MCP and `bridge.py serve` at the same time — both bind 13469.
+
 ## Startup
 
 1. Studio running with a place open.
-2. `python <BRIDGE>/bridge.py status`
-3. `python <BRIDGE>/bridge.py studios`
-4. If status fails, start in background: `python <BRIDGE>/bridge.py serve` until the log shows `HTTP listening on http://127.0.0.1:18765`.
+2. `python3 <BRIDGE>/bridge.py status`
+3. `python3 <BRIDGE>/bridge.py studios`
+4. If status fails, start in background: `python3 <BRIDGE>/bridge.py serve` until the log shows `HTTP listening on http://127.0.0.1:18765`.
 5. `studios` must be non-empty. If `[]`: Assistant → ⋯ → Manage MCP Servers → Enable Studio as MCP server; open a place; wait; do not start a second serve (port 13469 conflict).
 6. Native `Roblox_Studio__*` tools via `search_tool` are optional. Prefer the live bridge.
 
@@ -54,7 +62,7 @@ If the bridge is down, Studio retries `localhost:13469/studio` and `studios` is 
 Write JSON, then:
 
 ```
-python <BRIDGE>/bridge.py run <BRIDGE>/payload.json
+python3 <BRIDGE>/bridge.py run <BRIDGE>/payload.json
 ```
 
 or `POST http://127.0.0.1:18765/run`
@@ -88,6 +96,7 @@ A `.luau` / `.lua` path to `bridge.py run` is wrapped as a single `{ "op": "luau
 | `timeout` | Seconds, default 120 |
 
 `datamodel_type` defaults to `Edit`. `studio_id` is filled when exactly one Studio is connected.
+`start_stop_play` requires `is_start` (boolean); `{ "op": "play", "is_start": true }` is copied into arguments. Keyboard/mouse input needs `"datamodel_type": "Client"` after Play starts.
 
 Single step: `POST /call` with the same object.
 

@@ -4,27 +4,32 @@ A local bridge that keeps Roblox Studio's MCP server running and exposes a simpl
 
 Roblox Studio speaks MCP over a websocket on `localhost:13469`. Many chat sessions cannot keep that process alive or cannot see the native `Roblox_Studio` tools. This connector:
 
-1. Starts `StudioMCP.exe` (or `%LOCALAPPDATA%\Roblox\mcp.bat`)
+1. Starts `StudioMCP` (macOS app binary, or Windows `StudioMCP.exe` / `mcp.bat`)
 2. Completes the MCP handshake and lists Studio tools
 3. Serves `http://127.0.0.1:18765` so you can run JSON instruction payloads
 
-No extra Python packages. Standard library only.
+No extra Python packages. Standard library only. Works on **Windows and macOS**.
 
 ## Requirements
 
-- Windows (Studio MCP is a Windows Studio feature)
 - [Roblox Studio](https://create.roblox.com/docs/studio) installed
-- Python 3.10+ on `PATH`
+- Python 3.10+ on `PATH` (`python3` on macOS, `python` on Windows)
 - Studio **MCP enabled** and a place open
 
 ## Install
 
-```bat
+```bash
 git clone git@github.com:joecodecreations/roblox_mcp_connector.git
 cd roblox_mcp_connector
 ```
 
 Or copy this folder anywhere. There is nothing to `pip install`.
+
+On macOS, make the Unix wrapper executable once:
+
+```bash
+chmod +x rbx.sh
+```
 
 ## Enable Studio as an MCP server
 
@@ -36,9 +41,11 @@ If the bridge is not running, Studio keeps retrying and `studios` stays empty.
 
 ## Start the bridge
 
-```bat
-python bridge.py serve
+```bash
+python3 bridge.py serve
 ```
+
+Windows: `python bridge.py serve` or `rbx.cmd serve`. macOS: `./rbx.sh serve`.
 
 Wait until the log shows:
 
@@ -48,32 +55,36 @@ HTTP listening on http://127.0.0.1:18765
 
 Leave this process running. In another terminal:
 
-```bat
-python bridge.py status
-python bridge.py studios
-python bridge.py tools
+```bash
+python3 bridge.py status
+python3 bridge.py studios
+python3 bridge.py tools
 ```
 
 `studios` must be a non-empty list. If it is `[]`:
 
 - MCP is not enabled in Studio
 - no place is open
-- another `serve` already owns port 13469 (do not start a second one)
+- another `serve` (or a native MCP client) already owns port 13469 (do not start a second one)
 
-Windows shortcut: `rbx.cmd` is a thin wrapper (`rbx status`, `rbx serve`, …).
+Override the binary if Studio is installed somewhere unusual:
+
+```bash
+export ROBLOX_STUDIO_MCP=/path/to/StudioMCP
+```
 
 ## Run instructions
 
 Write JSON, then:
 
-```bat
-python bridge.py run examples\payload.json
+```bash
+python3 bridge.py run examples/payload.json
 ```
 
 A `.luau` / `.lua` path is wrapped as a single Luau step:
 
-```bat
-python bridge.py run examples\hello.luau
+```bash
+python3 bridge.py run examples/hello.luau
 ```
 
 Do not paste JSON onto a PowerShell command line. Put it in a file.
@@ -126,19 +137,27 @@ Any extra fields on the step (`code`, `file`, `path`, `timeout`, …) are copied
 
 Example:
 
-```bat
+```bash
 curl http://127.0.0.1:18765/status
 curl -X POST http://127.0.0.1:18765/run -H "Content-Type: application/json" --data-binary "@examples/payload.json"
 ```
 
 ## Native MCP (optional)
 
-Studio also ships `%LOCALAPPDATA%\Roblox\mcp.bat`. You can point an MCP client at it directly. Example configs:
+Studio ships a built-in MCP stdio server. You can point an MCP client at it directly. That path is optional. If the client cannot see `Roblox_Studio` tools, use this bridge instead: `python3 bridge.py serve` plus `python3 bridge.py run payload.json`.
 
-- [`examples/mcp.json`](examples/mcp.json) — generic MCP client
-- [`examples/grok.config.toml`](examples/grok.config.toml) — Grok `~/.grok/config.toml` snippet
+Do **not** run native StudioMCP and `bridge.py serve` at the same time — both bind `ws://127.0.0.1:13469`.
 
-That path is optional. If the client cannot see `Roblox_Studio` tools, use this bridge instead: `python bridge.py serve` plus `python bridge.py run payload.json`.
+| OS | Command |
+|----|---------|
+| macOS | `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP` |
+| Windows | `cmd.exe /c %LOCALAPPDATA%\Roblox\mcp.bat` |
+
+Example configs:
+
+- [`examples/mcp.macos.json`](examples/mcp.macos.json)
+- [`examples/mcp.windows.json`](examples/mcp.windows.json) (also [`examples/mcp.json`](examples/mcp.json))
+- [`examples/grok.config.toml`](examples/grok.config.toml) — Grok `~/.grok/config.toml` snippet (both OS)
 
 ## Grok skill
 
@@ -148,17 +167,20 @@ That path is optional. If the client cannot see `Roblox_Studio` tools, use this 
 
 | Port | What |
 |------|------|
-| `13469` | Studio MCP websocket (`StudioMCP.exe`) |
+| `13469` | Studio MCP websocket (`StudioMCP`) |
 | `18765` | This connector's HTTP API |
 
 ## Layout
 
 ```
 bridge.py              # serve / status / studios / tools / call / run
+rbx.sh                 # macOS / Unix wrapper
 rbx.cmd                # Windows wrapper
 examples/payload.json  # sample multi-step payload
 examples/hello.luau    # sample Luau executed in the open place
-examples/mcp.json      # native MCP client config
+examples/mcp.json      # native MCP client config (Windows)
+examples/mcp.macos.json
+examples/mcp.windows.json
 examples/grok.config.toml
 skill/SKILL.md         # Grok skill
 ```
@@ -168,16 +190,21 @@ Put your own scene scripts in a `scenes/` folder next to `bridge.py` and referen
 ## Troubleshooting
 
 **`bridge is not running`**  
-Start it: `python bridge.py serve`. Confirm `/status` returns `"ok": true`.
+Start it: `python3 bridge.py serve`. Confirm `/status` returns `"ok": true`.
 
 **`studios` is `[]`**  
 Enable Studio as MCP server, open a place, wait a few seconds. Do not run two `serve` processes.
 
-**`StudioMCP.exe / mcp.bat not found`**  
-Install / update Roblox Studio. The connector scans `%LOCALAPPDATA%\Roblox\Versions\*\StudioMCP.exe`, then the Studio registry `ContentFolder`, then `mcp.bat`.
+**`StudioMCP not found`**  
+Install / update Roblox Studio. The connector scans:
+
+- macOS: `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP` (then `~/Applications/...`)
+- Windows: `%LOCALAPPDATA%\Roblox\Versions\*\StudioMCP.exe`, then the Studio registry `ContentFolder`, then `mcp.bat`
+
+Override with `ROBLOX_STUDIO_MCP`.
 
 **Port already in use**  
-Something else is bound to 13469 or 18765. Stop the other `serve` (or the leftover `StudioMCP.exe`) and retry.
+Something else is bound to 13469 or 18765. Stop the other `serve` (or the leftover `StudioMCP` / native MCP client) and retry.
 
 **Logs**  
 `bridge.log` and `studiomcp.stderr.log` are written next to `bridge.py` and are gitignored.

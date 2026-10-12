@@ -1,13 +1,22 @@
 # Snippet for ~/.grok/config.toml — native Studio MCP (optional).
 # The HTTP bridge in this repo is the reliable path when a chat session
-# cannot see Roblox_Studio tools.
+# cannot see Roblox_Studio tools. Do not run two StudioMCP hosts at once
+# (native MCP + `python3 bridge.py serve` both bind ws://127.0.0.1:13469).
 
+# --- macOS ---
 [mcp_servers.Roblox_Studio]
-command = "cmd.exe"
-args = [
-    "/c",
-    'cd /d %LOCALAPPDATA%\Roblox && .\mcp.bat',
-]
+command = "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP"
 enabled = true
 startup_timeout_sec = 60
-tool_timeout_sec = 120
+tool_timeout_sec = 180
+
+# --- Windows (use this block instead of the macOS one) ---
+# [mcp_servers.Roblox_Studio]
+# command = "cmd.exe"
+# args = [
+#     "/c",
+#     '%LOCALAPPDATA%\Roblox\mcp.bat',
+# ]
+# enabled = true
+# startup_timeout_sec = 60
+# tool_timeout_sec = 180
