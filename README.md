@@ -19,7 +19,7 @@ No extra Python packages. Standard library only. Works on **Windows and macOS**.
 ## Install
 
 ```bash
-git clone git@github.com:joecodecreations/roblox_mcp_connector.git
+git clone https://github.com/joecodecreations/roblox_mcp_connector.git
 cd roblox_mcp_connector
 ```
 
@@ -125,6 +125,8 @@ Do not paste JSON onto a PowerShell command line. Put it in a file.
 
 Any extra fields on the step (`code`, `file`, `path`, `timeout`, …) are copied into the tool arguments.
 
+For `edit`, pass the new script text either as `source_file` (a path) or `source_text` (the text itself).
+
 ## HTTP API
 
 | Method | Path | Purpose |
@@ -141,6 +143,17 @@ Example:
 curl http://127.0.0.1:18765/status
 curl -X POST http://127.0.0.1:18765/run -H "Content-Type: application/json" --data-binary "@examples/payload.json"
 ```
+
+## Security
+
+The bridge can run code in your open place and read script files from disk, so it only answers plain local clients:
+
+- It listens on `127.0.0.1` only.
+- Requests that come from a web page are refused (any request with an `Origin` header, a cross-site `Sec-Fetch-Site`, or a `Host` other than `127.0.0.1:18765` / `localhost:18765`). This blocks a site open in your browser, including DNS-rebinding pages, from driving Studio.
+- `POST` bodies must be sent as `Content-Type: application/json`.
+- Over HTTP, `file` and `source_file` are read only from the bridge folder. To allow other folders, list them in `ROBLOX_BRIDGE_ROOTS` (separated by `:` on macOS/Linux, `;` on Windows) before `serve`. The CLI (`bridge.py run`) reads files itself and sends their contents, so it works with any path.
+
+There is no password. Any program running as you on this machine can still call the API, the same as it could launch `StudioMCP` itself. Do not expose port 18765 to a network.
 
 ## Native MCP (optional)
 
@@ -183,6 +196,7 @@ examples/mcp.macos.json
 examples/mcp.windows.json
 examples/grok.config.toml
 skill/SKILL.md         # Grok skill
+LICENSE
 ```
 
 Put your own scene scripts in a `scenes/` folder next to `bridge.py` and reference them with `"file": "scenes/whatever.luau"`.
@@ -211,4 +225,6 @@ Something else is bound to 13469 or 18765. Stop the other `serve` (or the leftov
 
 ## License
 
-Use and modify as you like for your own Studio projects.
+MIT. See [`LICENSE`](LICENSE).
+
+This project is not affiliated with, endorsed by, or sponsored by Roblox Corporation. "Roblox" and "Roblox Studio" are trademarks of Roblox Corporation. `StudioMCP` ships with Roblox Studio and is not included here.

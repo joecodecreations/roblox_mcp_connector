@@ -3,7 +3,7 @@ name: roblox-studio
 description: >
   Connect to and control the live Roblox Studio session on this PC via the
   persistent MCP bridge. Use when the user mentions Roblox, Roblox Studio,
-  Place1, game design, Luau, MCP Studio, playtest, or asks to change the
+  game design, Luau, MCP Studio, playtest, or asks to change the
   open place. Use when the user runs /roblox-studio.
 user-invocable: true
 argument-hint: start | status | payload | edit the open place
@@ -15,9 +15,7 @@ Control the **open Roblox Studio place** through a local bridge. This Grok sessi
 
 **When you change the bridge, payload schema, ops, ports, or paths, update THIS skill in the same turn.**
 
-Install the connector from https://github.com/joecodecreations/roblox_mcp_connector. Default `BRIDGE` on this machine:
-
-`~/projects/roblox_mcp_connector`
+Install the connector from https://github.com/joecodecreations/roblox_mcp_connector. `<BRIDGE>` below is the folder you cloned it into (for example `~/roblox_mcp_connector`). Replace it with the real path when you install this skill.
 
 ## Paths
 
@@ -91,7 +89,7 @@ A `.luau` / `.lua` path to `bridge.py run` is wrapped as a single `{ "op": "luau
 | `name` / `tool` | Raw Studio MCP tool name |
 | `arguments` / `args` | Tool args |
 | `file` | For `luau`: path to `.luau` (absolute, or relative to the bridge folder) |
-| `source_file` | For `edit`: disk path whose contents become the new script |
+| `source_file` | For `edit`: disk path whose contents become the new script (`source_text` passes the text itself) |
 | `code`, `path`, `timeout`, … | Copied into arguments when using `op` |
 | `timeout` | Seconds, default 120 |
 
@@ -99,6 +97,8 @@ A `.luau` / `.lua` path to `bridge.py run` is wrapped as a single `{ "op": "luau
 `start_stop_play` requires `is_start` (boolean); `{ "op": "play", "is_start": true }` is copied into arguments. Keyboard/mouse input needs `"datamodel_type": "Client"` after Play starts.
 
 Single step: `POST /call` with the same object.
+
+The HTTP API refuses requests from web pages (`Origin` header or a foreign `Host`), needs `Content-Type: application/json`, and reads `file` / `source_file` only from the bridge folder plus any folders in `ROBLOX_BRIDGE_ROOTS`. `bridge.py run` reads files itself, so prefer it for payloads that point at files elsewhere.
 
 ### `op` aliases
 

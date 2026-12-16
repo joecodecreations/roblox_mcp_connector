@@ -36,6 +36,12 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 LOG_PATH = os.path.join(ROOT, "bridge.log")
 ERR_PATH = os.path.join(ROOT, "studiomcp.stderr.log")
 PID_PATH = os.path.join(ROOT, "bridge.pid")
+MAX_BODY_BYTES = 64 * 1024 * 1024
+ALLOWED_HOSTS = {
+    f"127.0.0.1:{HTTP_PORT}",
+    f"localhost:{HTTP_PORT}",
+    f"[::1]:{HTTP_PORT}",
+}
 MAC_STUDIO_MCP = "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP"
 MAC_STUDIO_MCP_USER = os.path.expanduser(
     "~/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP"
@@ -376,6 +382,37 @@ def _luau_set_source(file_path: str, contents: str) -> str:
     return "\n".join(lines)
 
 
+def allowed_roots() -> list[str]:
+    """Folders the HTTP API may read `file` / `source_file` from.
+
+    The bridge folder, plus any folders listed in ROBLOX_BRIDGE_ROOTS
+    (separated by the OS path separator). The CLI reads files itself and
+    sends their contents, so it is not limited by this.
+    """
+    roots = [ROOT]
+    extra = os.environ.get("ROBLOX_BRIDGE_ROOTS") or ""
+    roots.extend(os.path.expanduser(r) for r in extra.split(os.pathsep) if r.strip())
+    return [os.path.realpath(r) for r in roots]
+
+
+def read_source(src: str) -> str:
+    path = src if os.path.isabs(src) else os.path.join(ROOT, src)
+    real = os.path.realpath(path)
+    for root in allowed_roots():
+        try:
+            if os.path.commonpath([real, root]) == root:
+                break
+        except ValueError:
+            continue
+    else:
+        raise PermissionError(
+            f"{src!r} is outside the bridge folder. Run it with the CLI "
+            "(bridge.py run), or add its folder to ROBLOX_BRIDGE_ROOTS."
+        )
+    with open(real, encoding="utf-8") as fh:
+        return fh.read()
+
+
 def normalize_step(step: dict[str, Any]) -> tuple[str, dict[str, Any], float]:
     if not isinstance(step, dict):
         raise ValueError("each step must be an object")
@@ -397,6 +434,7 @@ def normalize_step(step: dict[str, Any]) -> tuple[str, dict[str, Any], float]:
             "code",
             "file",
             "source_file",
+            "source_text",
             "path",
             "file_path",
             "target_file",
@@ -422,15 +460,15 @@ def normalize_step(step: dict[str, Any]) -> tuple[str, dict[str, Any], float]:
     if name == "execute_luau":
         src = arguments.pop("file", None) or step.get("file")
         if src and not arguments.get("code"):
-            path = src if os.path.isabs(src) else os.path.join(ROOT, src)
-            with open(path, encoding="utf-8") as fh:
-                arguments["code"] = fh.read()
+            arguments["code"] = read_source(src)
     if name == "multi_edit":
         src = arguments.pop("source_file", None) or arguments.pop("file", None) or step.get("source_file")
-        if src and not arguments.get("edits"):
-            path = src if os.path.isabs(src) else os.path.join(ROOT, src)
-            with open(path, encoding="utf-8") as fh:
-                contents = fh.read()
+        contents = arguments.pop("source_text", None)
+        if contents is None:
+            contents = step.get("source_text")
+        if (src or contents is not None) and not arguments.get("edits"):
+            if contents is None:
+                contents = read_source(src)
             # Studio multi_edit with empty old_string APPENDS. Replace Source instead.
             dest = arguments.get("file_path") or arguments.get("target_file") or ""
             if dest:
@@ -496,7 +534,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _reject(self) -> bool:
+        """Refuse anything that is not a plain local client.
+
+        Web pages can reach 127.0.0.1 too. Browsers attach Origin to
+        cross-site POSTs, and a DNS-rebinding page arrives with its own
+        hostname in Host, so both are turned away here.
+        """
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host not in ALLOWED_HOSTS:
+            self._send(403, {"error": "forbidden: unexpected Host header"})
+            return True
+        if self.headers.get("Origin") is not None:
+            self._send(403, {"error": "forbidden: requests from web pages are not accepted"})
+            return True
+        if (self.headers.get("Sec-Fetch-Site") or "none").lower() not in ("none", "same-origin"):
+            self._send(403, {"error": "forbidden: requests from web pages are not accepted"})
+            return True
+        return False
+
     def do_GET(self) -> None:  # noqa: N802
+        if self._reject():
+            return
         path = self.path.split("?", 1)[0]
         if path in ("/", "/health", "/status"):
             self._send(
@@ -528,8 +587,20 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
+        if self._reject():
+            return
         path = self.path.split("?", 1)[0]
-        length = int(self.headers.get("Content-Length") or 0)
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            self._send(415, {"error": "Content-Type must be application/json"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_BODY_BYTES:
+            self._send(413, {"error": "bad or too large Content-Length"})
+            return
         raw = self.rfile.read(length) if length else b"{}"
         try:
             body = json.loads(raw.decode("utf-8") or "{}")
@@ -607,6 +678,41 @@ def http_json(method: str, path: str, payload: dict[str, Any] | None = None, tim
         ) from e
 
 
+def _read_local(src: str) -> str:
+    path = os.path.expanduser(src)
+    if not os.path.isabs(path):
+        in_root = os.path.join(ROOT, path)
+        path = in_root if os.path.isfile(in_root) else os.path.abspath(path)
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def inline_files(payload: dict[str, Any]) -> dict[str, Any]:
+    """CLI side: read `file` / `source_file` here and send the contents.
+
+    The person at the terminal may use any path. The HTTP API only reads
+    from the bridge folder, so the CLI ships the text instead of the path.
+    """
+    steps = payload.get("steps")
+    if not isinstance(steps, list):
+        return payload
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        for holder in (step, step.get("arguments"), step.get("args")):
+            if not isinstance(holder, dict):
+                continue
+            op = str(step.get("op") or step.get("action") or "").lower()
+            tool = step.get("name") or step.get("tool") or OP_TO_TOOL.get(op)
+            if tool == "execute_luau" and holder.get("file") and not holder.get("code"):
+                holder["code"] = _read_local(holder.pop("file"))
+            elif tool == "multi_edit" and not holder.get("edits"):
+                src = holder.pop("source_file", None) or holder.pop("file", None)
+                if src:
+                    holder["source_text"] = _read_local(src)
+    return payload
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Roblox Studio MCP bridge")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -644,12 +750,18 @@ def main() -> int:
     if args.cmd == "run":
         path = args.payload
         if path.lower().endswith((".luau", ".lua")):
-            payload = {"steps": [{"op": "luau", "file": os.path.abspath(path), "timeout": 180}]}
+            payload = {"steps": [{"op": "luau", "code": _read_local(path), "timeout": 180}]}
         else:
             with open(path, encoding="utf-8") as f:
                 payload = json.load(f)
             if isinstance(payload, list):
                 payload = {"steps": payload}
+            if isinstance(payload, dict) and "steps" not in payload:
+                for alt in ("instructions", "payload"):
+                    if isinstance(payload.get(alt), list):
+                        payload["steps"] = payload.pop(alt)
+                        break
+            payload = inline_files(payload)
         print(json.dumps(http_json("POST", "/run", payload, timeout=300), indent=2))
         return 0
     return 2
